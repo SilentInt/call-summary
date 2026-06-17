@@ -1,0 +1,16 @@
+[project]
+name = "voice2text"
+version = "1.0.0"
+description = "语音识别与管理平台 — 基于 MiMo ASR + DeepSeek LLM"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110.0",
+    "uvicorn[standard]>=0.29.0",
+    "openai>=1.30.0",
+    "python-multipart>=0.0.9",
+]
+
+[project.scripts]
+voice2text = "backend.app:main"
+
+[tool.uv.sources]

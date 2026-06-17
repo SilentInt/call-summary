@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Voice2Text — 语音识别与管理平台</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .tab-btn.active { border-bottom: 2px solid #3b82f6; color: #3b82f6; }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .status-dot.uploaded { background: #9ca3af; }
+  .status-dot.transcribing,.status-dot.organizing,.status-dot.summarizing { background: #f59e0b; animation: pulse 1s infinite; }
+  .status-dot.transcribed,.status-dot.organized { background: #3b82f6; }
+  .status-dot.completed { background: #10b981; }
+  .status-dot.error { background: #ef4444; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+  @keyframes spin { to {transform:rotate(360deg)} }
+  .spinner { animation: spin .8s linear infinite; }
+  .tag-chip { cursor: pointer; transition: all 0.15s; }
+  .tag-chip:hover { transform: translateY(-1px); }
+  .important-high { border-left: 3px solid #ef4444; }
+  .important-medium { border-left: 3px solid #f59e0b; }
+  .important-low { border-left: 3px solid #6b7280; }
+  .btn-loading { pointer-events: none; opacity: .7; }
+  .toast-enter { animation: slideIn .25s ease-out; }
+  .toast-exit { animation: slideOut .2s ease-in forwards; }
+  @keyframes slideIn { from{transform:translateX(100%);opacity:0} to{transform:translateX(0);opacity:1} }
+  @keyframes slideOut { to{transform:translateX(100%);opacity:0} }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+</style>
+</head>
+<body class="bg-gray-50 text-gray-900 h-screen flex flex-col">
+
+<!-- Toast Container -->
+<div id="toastContainer" class="fixed top-4 right-4 z-50 flex flex-col gap-2" style="max-width:360px"></div>
+
+<!-- Top Toolbar -->
+<header class="bg-white border-b px-4 py-3 flex items-center gap-4 shrink-0 shadow-sm z-10">
+  <h1 class="text-lg font-bold text-blue-600 shrink-0">Voice2Text</h1>
+  <div class="flex-1 max-w-xl relative">
+    <input type="text" id="searchInput"
+           class="w-full pl-9 pr-4 py-2 rounded-lg border border-gray-200 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 outline-none text-sm"
+           placeholder="全局搜索转写内容、标签、文件名...">
+    <svg class="absolute left-3 top-2.5 w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+    </svg>
+  </div>
+  <select id="statusFilter" class="text-sm border rounded-lg px-3 py-2 bg-white outline-none">
+    <option value="">全部状态</option>
+    <option value="uploaded">已上传</option>
+    <option value="transcribed">已识别</option>
+    <option value="organized">已整理</option>
+    <option value="completed">已完成</option>
+    <option value="error">错误</option>
+  </select>
+  <button onclick="document.getElementById('fileInput').click()"
+          class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition shrink-0">
+    上传音频
+  </button>
+  <input type="file" id="fileInput" accept=".wav,.mp3,.aac,.m4a,.ogg,.opus,.webm,.flac,audio/*" class="hidden" onchange="handleUpload(this)">
+</header>
+
+<div class="flex flex-1 overflow-hidden">
+
+  <!-- Left Panel -->
+  <aside class="w-80 lg:w-96 border-r bg-white flex flex-col shrink-0 overflow-hidden">
+    <div class="px-4 py-2 border-b text-xs text-gray-500 flex justify-between items-center">
+      <span>录音列表 <span id="listCount" class="font-medium text-gray-700">0</span> 条</span>
+      <button onclick="loadRecordings()" class="text-blue-500 hover:text-blue-700" title="刷新列表">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+        </svg>
+      </button>
+    </div>
+    <div id="recordingList" class="flex-1 overflow-y-auto divide-y divide-gray-100">
+      <div class="p-8 text-center text-gray-400 text-sm">暂无录音，请上传音频文件</div>
+    </div>
+  </aside>
+
+  <!-- Right Panel -->
+  <main class="flex-1 flex flex-col overflow-hidden bg-gray-50">
+    <div id="detailView" class="flex-1 overflow-y-auto">
+      <div class="flex items-center justify-center h-full text-gray-400 text-sm">选择一条录音查看详情</div>
+    </div>
+  </main>
+</div>
+
+<script>
+// ── Toast ──
+function toast(msg, type='info') {
+  const colors = { success:'bg-green-600', error:'bg-red-600', info:'bg-blue-600', warn:'bg-yellow-500 text-gray-900' };
+  const icons = { success:'✓', error:'✕', info:'ℹ', warn:'⚠' };
+  const el = document.createElement('div');
+  el.className = `toast-enter ${colors[type]} text-white px-4 py-3 rounded-lg shadow-lg text-sm flex items-center gap-2`;
+  el.innerHTML = `<span class="font-bold text-base">${icons[type]}</span><span>${escHtml(msg)}</span>`;
+  document.getElementById('toastContainer').appendChild(el);
+  setTimeout(() => { el.classList.add('toast-exit'); setTimeout(() => el.remove(), 250); }, 3500);
+}
+
+// ── Spinner ──
+const SPINNER = '<svg class="spinner w-4 h-4 inline" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" opacity=".25"/><path d="M12 2a10 10 0 019.95 9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>';
+
+// ── State ──
+let currentId = null;
+let currentRecord = null;
+let pollTimer = null;
+
+// ── API ──
+const API = {
+  async _fetch(url, opts={}) {
+    const r = await fetch(url, opts);
+    if (r.status === 409) throw new Error('409:' + ((await r.json()).detail || '操作进行中'));
+    if (!r.ok) throw new Error((await r.json()).detail || '请求失败');
+    return r.json();
+  },
+  upload(file) {
+    const fd = new FormData(); fd.append('file', file);
+    return this._fetch('/api/upload', { method: 'POST', body: fd });
+  },
+  transcribe(id, lang='auto') {
+    return this._fetch(`/api/recordings/${id}/transcribe`, {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({language: lang})
+    });
+  },
+  organize(id) { return this._fetch(`/api/recordings/${id}/organize`, { method:'POST' }); },
+  summarize(id) { return this._fetch(`/api/recordings/${id}/summarize`, { method:'POST' }); },
+  autoTags(id) { return this._fetch(`/api/recordings/${id}/auto-tags`, { method:'POST' }); },
+  delete(id) { return this._fetch(`/api/recordings/${id}`, { method:'DELETE' }); },
+  async list(params='') { const r = await fetch(`/api/recordings?${params}`); return r.json(); },
+  async get(id) { const r = await fetch(`/api/recordings/${id}`); return r.json(); },
+  async search(q, scope='all') {
+    const r = await fetch(`/api/search?q=${encodeURIComponent(q)}&scope=${scope}`); return r.json();
+  },
+  updateTags(id, tags) {
+    return this._fetch(`/api/recordings/${id}/tags`, {
+      method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({tags})
+    });
+  },
+  async allTags() { const r = await fetch('/api/tags'); return r.json(); }
+};
+
+// ── Helpers ──
+const STATUS_LABELS = {
+  uploaded:'已上传',transcribing:'识别中...',transcribed:'已识别',
+  organizing:'整理中...',organized:'已整理',summarizing:'摘要中...',
+  completed:'已完成',error:'错误'
+};
+const PROCESSING = new Set(['transcribing','organizing','summarizing']);
+function statusLabel(s) { return STATUS_LABELS[s]||s; }
+function isProcessing(s) { return PROCESSING.has(s); }
+function escHtml(s) { return s?String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'):''; }
+function escAttr(s) { return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+
+// ── Action wrapper: sets button loading, handles errors ──
+async function withLoading(btn, fn, successMsg) {
+  const orig = btn.innerHTML;
+  btn.classList.add('btn-loading');
+  btn.innerHTML = SPINNER + ' ' + orig;
+  btn.disabled = true;
+  try {
+    await fn();
+    toast(successMsg, 'success');
+  } catch(e) {
+    const msg = e.message.startsWith('409:') ? e.message.slice(4) : e.message;
+    toast(msg, e.message.startsWith('409:') ? 'warn' : 'error');
+  } finally {
+    btn.classList.remove('btn-loading');
+    btn.innerHTML = orig;
+    btn.disabled = false;
+  }
+}
+
+// ── List ──
+async function loadRecordings() {
+  const status = document.getElementById('statusFilter').value;
+  const params = status ? `status=${status}` : '';
+  const data = await API.list(params);
+  document.getElementById('listCount').textContent = data.total;
+  const container = document.getElementById('recordingList');
+
+  if (data.items.length === 0) {
+    container.innerHTML = '<div class="p-8 text-center text-gray-400 text-sm">暂无录音</div>';
+    stopPolling();
+    return;
+  }
+
+  container.innerHTML = data.items.map(r => {
+    const active = r.id === currentId ? 'bg-blue-50 border-l-2 border-l-blue-500' : '';
+    const date = new Date(r.created_at).toLocaleString('zh-CN');
+    const dotClass = r.status;
+    const proc = isProcessing(r.status) ? '<span class="spinner inline-block w-3 h-3 border-2 border-amber-400 border-t-transparent rounded-full ml-1"></span>' : '';
+    const tags = (r.tags||[]).slice(0,3).map(t => `<span class="text-xs bg-gray-100 rounded px-1.5 py-0.5 text-gray-600">${escHtml(t)}</span>`).join('');
+    return `<div class="recording-item px-4 py-3 cursor-pointer hover:bg-gray-50 transition ${active}" data-id="${r.id}" onclick="selectRecording('${r.id}')">
+      <div class="flex items-center justify-between mb-1">
+        <span class="text-sm font-medium truncate flex-1">${escHtml(r.filename)}</span>
+        <span class="status-dot ${dotClass} shrink-0 ml-1"></span>${proc}
+      </div>
+      <div class="text-xs text-gray-400 mb-1">${date}</div>
+      <div class="flex items-center gap-1 flex-wrap">${tags}</div>
+    </div>`;
+  }).join('');
+
+  // 当前选中项正在处理中则轮询
+  if (currentRecord && isProcessing(currentRecord.status)) {
+    startPolling();
+  }
+}
+
+// ── Polling for in-progress recordings ──
+function startPolling() {
+  stopPolling();
+  pollTimer = setInterval(async () => {
+    if (!currentId) { stopPolling(); return; }
+    try {
+      currentRecord = await API.get(currentId);
+      if (!isProcessing(currentRecord.status)) {
+        stopPolling();
+        renderDetail();
+        await loadRecordings();
+        toast('处理完成', 'success');
+      } else {
+        renderDetail();
+        await loadRecordings();
+      }
+    } catch(e) { /* ignore poll errors */ }
+  }, 2000);
+}
+function stopPolling() {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+}
+
+// ── Detail ──
+async function selectRecording(id) {
+  stopPolling();
+  currentId = id;
+  currentRecord = await API.get(id);
+  renderDetail();
+  await loadRecordings();
+  if (isProcessing(currentRecord.status)) startPolling();
+}
+
+function renderDetail() {
+  const r = currentRecord;
+  if (!r) return;
+
+  const date = new Date(r.created_at).toLocaleString('zh-CN');
+  const proc = isProcessing(r.status);
+  const hasText = !!(r.asr_result?.text);
+
+  document.getElementById('detailView').innerHTML = `
+  <div class="max-w-4xl mx-auto p-6 space-y-6">
+
+    <!-- Header -->
+    <div class="bg-white rounded-xl border p-5 ${proc ? 'ring-2 ring-amber-200' : ''}">
+      <div class="flex items-start justify-between mb-3">
+        <div class="flex-1">
+          <h2 class="text-lg font-semibold flex items-center gap-2">
+            ${escHtml(r.filename)}
+            ${proc ? `<span class="text-xs bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full flex items-center gap-1">${SPINNER} ${statusLabel(r.status)}</span>` : ''}
+          </h2>
+          <div class="flex items-center gap-2 mt-1 text-sm text-gray-500">
+            <span class="status-dot ${r.status}"></span>
+            <span>${statusLabel(r.status)}</span>
+            <span>·</span>
+            <span>${date}</span>
+            ${r.metadata?.file_size_bytes ? `<span>·</span><span>${(r.metadata.file_size_bytes/1024).toFixed(0)} KB</span>` : ''}
+            ${r.asr_result?.chunks > 1 ? `<span>·</span><span>${r.asr_result.chunks} 段并行识别</span>` : ''}
+          </div>
+          ${r.asr_result?.error ? `<div class="mt-2 text-xs text-red-500 bg-red-50 rounded px-3 py-1.5">⚠ ${escHtml(r.asr_result.error)}</div>` : ''}
+        </div>
+        <div class="flex gap-2">
+          <button onclick="deleteRecording('${r.id}')" class="text-red-500 hover:text-red-700 text-sm px-3 py-1.5 border border-red-200 rounded-lg hover:bg-red-50">删除</button>
+        </div>
+      </div>
+
+      <!-- Tags -->
+      <div class="flex items-center gap-2 flex-wrap">
+        <span class="text-xs text-gray-400">标签:</span>
+        <div id="tagContainer" class="flex items-center gap-1.5 flex-wrap">
+          ${(r.tags||[]).map(t => `
+            <span class="tag-chip inline-flex items-center gap-1 text-xs bg-blue-50 text-blue-700 rounded-full px-2.5 py-1 border border-blue-100">
+              ${escHtml(t)}
+              <button onclick="event.stopPropagation();removeTag('${r.id}','${escAttr(t)}')" class="hover:text-red-500">&times;</button>
+            </span>
+          `).join('')}
+          <button onclick="addTagPrompt('${r.id}')" class="text-xs text-gray-400 hover:text-blue-600 px-2 py-1 border border-dashed rounded-full">+ 添加</button>
+          ${hasText ? `<button id="autoTagBtn" onclick="autoGenerateTags('${r.id}')" class="text-xs text-gray-400 hover:text-purple-600 px-2 py-1 border border-dashed rounded-full">🤖 自动生成</button>` : ''}
+        </div>
+      </div>
+    </div>
+
+    <!-- Actions -->
+    <div class="bg-white rounded-xl border p-4 flex items-center gap-3 flex-wrap">
+      <span class="text-xs text-gray-400 mr-1">处理操作:</span>
+      <button id="btn-transcribe" onclick="doTranscribe('${r.id}')"
+              class="text-sm px-4 py-2 rounded-lg font-medium transition ${hasText ? 'bg-gray-100 hover:bg-gray-200 text-gray-700' : 'bg-blue-600 hover:bg-blue-700 text-white'}"
+              ${proc ? 'disabled' : ''}>
+        ${hasText ? '🔄 重新识别' : '🎤 语音识别'}
+      </button>
+      <button id="btn-organize" onclick="doOrganize('${r.id}')"
+              class="text-sm px-4 py-2 rounded-lg font-medium transition ${r.organized_content ? 'bg-gray-100 hover:bg-gray-200 text-gray-700' : 'bg-blue-600 hover:bg-blue-700 text-white'}"
+              ${!hasText||proc ? 'disabled' : ''}>
+        ${r.organized_content ? '🔄 重新整理' : '📋 内容整理'}
+      </button>
+      <button id="btn-summarize" onclick="doSummarize('${r.id}')"
+              class="text-sm px-4 py-2 rounded-lg font-medium transition ${r.summary ? 'bg-gray-100 hover:bg-gray-200 text-gray-700' : 'bg-blue-600 hover:bg-blue-700 text-white'}"
+              ${!hasText||proc ? 'disabled' : ''}>
+        ${r.summary ? '🔄 重新摘要' : '📝 生成摘要'}
+      </button>
+      ${r.status === 'error' ? '<span class="text-xs text-red-500">处理出错，请重试</span>' : ''}
+    </div>
+
+    <!-- Tabs -->
+    <div class="bg-white rounded-xl border overflow-hidden">
+      <div class="flex border-b">
+        <button class="tab-btn active px-5 py-3 text-sm font-medium transition" data-tab="asr" onclick="switchTab('asr')">原始转写</button>
+        <button class="tab-btn px-5 py-3 text-sm font-medium text-gray-500 transition" data-tab="organized" onclick="switchTab('organized')">整理内容</button>
+        <button class="tab-btn px-5 py-3 text-sm font-medium text-gray-500 transition" data-tab="summary" onclick="switchTab('summary')">摘要</button>
+      </div>
+      <div id="tab-asr" class="p-5">${renderAsrTab(r)}</div>
+      <div id="tab-organized" class="p-5 hidden">${renderOrganizedTab(r)}</div>
+      <div id="tab-summary" class="p-5 hidden">${renderSummaryTab(r)}</div>
+    </div>
+  </div>`;
+}
+
+function renderAsrTab(r) {
+  if (r.asr_result?.error) return `<div class="bg-red-50 text-red-700 rounded-lg p-4 text-sm mb-3">错误: ${escHtml(r.asr_result.error)}</div>`;
+  if (r.asr_result?.text) {
+    let info = `模型: ${escHtml(r.asr_result.model||'')} · 语种: ${r.asr_result.language||'auto'}`;
+    if (r.asr_result.chunks > 1) info += ` · ${r.asr_result.chunks} 段并行识别`;
+    return `<div class="text-sm leading-relaxed whitespace-pre-wrap text-gray-700">${escHtml(r.asr_result.text)}</div>
+            <div class="mt-3 text-xs text-gray-400">${info}</div>`;
+  }
+  return '<div class="text-gray-400 text-sm py-6 text-center">尚未进行语音识别，请点击"语音识别"按钮开始</div>';
+}
+
+function renderOrganizedTab(r) {
+  if (!r.organized_content) return '<div class="text-gray-400 text-sm py-6 text-center">尚未进行内容整理</div>';
+  const org = r.organized_content;
+  let h = '';
+  if (org.title) h += `<h3 class="text-lg font-semibold mb-4 text-gray-800">${escHtml(org.title)}</h3>`;
+  if (org.sections?.length) {
+    h += '<div class="space-y-4 mb-6">';
+    for (const s of org.sections) h += `<div><h4 class="text-sm font-medium text-gray-700 mb-1">${escHtml(s.heading||'')}</h4><p class="text-sm text-gray-600 leading-relaxed">${escHtml(s.content||'')}</p></div>`;
+    h += '</div>';
+  }
+  if (org.important_items?.length) {
+    h += '<div class="mb-6"><h4 class="text-sm font-semibold text-gray-700 mb-2">⚠ 重要事项</h4><div class="space-y-2">';
+    const tl = {deadline:'截止日期',decision:'决策',risk:'风险',commitment:'承诺',other:'其他'};
+    const pc = {high:'important-high bg-red-50',medium:'important-medium bg-yellow-50',low:'important-low bg-gray-50'};
+    for (const it of org.important_items) {
+      h += `<div class="p-3 rounded-lg text-sm ${pc[it.priority]||pc.medium}">
+        <span class="text-xs font-medium text-gray-500 mr-2">[${tl[it.type]||it.type}]</span>
+        <span class="text-xs px-1.5 py-0.5 rounded ${it.priority==='high'?'bg-red-100 text-red-700':it.priority==='medium'?'bg-yellow-100 text-yellow-700':'bg-gray-100 text-gray-600'}">${it.priority}</span>
+        <p class="mt-1 text-gray-700">${escHtml(it.description)}</p></div>`;
+    }
+    h += '</div></div>';
+  }
+  if (org.key_points?.length) {
+    h += '<div class="mb-6"><h4 class="text-sm font-semibold text-gray-700 mb-2">🔑 关键要点</h4><ul class="list-disc list-inside space-y-1">';
+    for (const kp of org.key_points) h += `<li class="text-sm text-gray-600">${escHtml(kp)}</li>`;
+    h += '</ul></div>';
+  }
+  if (org.action_items?.length) {
+    h += '<div><h4 class="text-sm font-semibold text-gray-700 mb-2">✅ 待办事项</h4><ul class="space-y-1">';
+    for (const ai of org.action_items) h += `<li class="text-sm text-gray-600 flex items-start gap-2"><input type="checkbox" class="mt-0.5"> ${escHtml(ai)}</li>`;
+    h += '</ul></div>';
+  }
+  return h || '<div class="text-gray-400 text-sm">暂无内容</div>';
+}
+
+function renderSummaryTab(r) {
+  if (!r.summary) return '<div class="text-gray-400 text-sm py-6 text-center">尚未生成摘要</div>';
+  const s = r.summary;
+  let h = '';
+  if (s.short) h += `<div class="bg-blue-50 rounded-lg p-4 mb-4"><span class="text-xs text-blue-500 font-medium">一句话摘要</span><p class="text-sm text-gray-800 mt-1">${escHtml(s.short)}</p></div>`;
+  if (s.detailed) h += `<div><span class="text-xs text-gray-400 font-medium">详细摘要</span><p class="text-sm text-gray-700 mt-1 leading-relaxed whitespace-pre-wrap">${escHtml(s.detailed)}</p></div>`;
+  return h || '<div class="text-gray-400 text-sm">暂无摘要</div>';
+}
+
+function switchTab(name) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.querySelector(`[data-tab="${name}"]`).classList.add('active');
+  ['asr','organized','summary'].forEach(t => document.getElementById(`tab-${t}`).classList.toggle('hidden', t!==name));
+}
+
+// ── Actions with loading feedback ──
+async function doTranscribe(id) {
+  const btn = document.getElementById('btn-transcribe');
+  await withLoading(btn, async () => {
+    await API.transcribe(id);
+    currentRecord = await API.get(id);
+    renderDetail();
+    await loadRecordings();
+  }, '语音识别完成');
+}
+
+async function doOrganize(id) {
+  const btn = document.getElementById('btn-organize');
+  await withLoading(btn, async () => {
+    await API.organize(id);
+    currentRecord = await API.get(id);
+    renderDetail();
+    await loadRecordings();
+  }, '内容整理完成');
+}
+
+async function doSummarize(id) {
+  const btn = document.getElementById('btn-summarize');
+  await withLoading(btn, async () => {
+    await API.summarize(id);
+    currentRecord = await API.get(id);
+    renderDetail();
+    await loadRecordings();
+  }, '摘要生成完成');
+}
+
+async function autoGenerateTags(id) {
+  const btn = document.getElementById('autoTagBtn');
+  if (!btn) return;
+  await withLoading(btn, async () => {
+    await API.autoTags(id);
+    currentRecord = await API.get(id);
+    renderDetail();
+    await loadRecordings();
+  }, '标签生成完成');
+}
+
+async function deleteRecording(id) {
+  if (!confirm('确定删除这条录音及其所有数据？此操作不可撤销。')) return;
+  await API.delete(id);
+  if (currentId === id) {
+    currentId = null; currentRecord = null; stopPolling();
+    document.getElementById('detailView').innerHTML = '<div class="flex items-center justify-center h-full text-gray-400 text-sm">选择一条录音查看详情</div>';
+  }
+  await loadRecordings();
+  toast('已删除', 'info');
+}
+
+// ── Tags ──
+async function removeTag(id, tag) {
+  const rec = currentRecord || await API.get(id);
+  const tags = (rec.tags||[]).filter(t => t !== tag);
+  await API.updateTags(id, tags);
+  if (currentId === id) { currentRecord = await API.get(id); renderDetail(); }
+  await loadRecordings();
+}
+async function addTagPrompt(id) {
+  const tag = prompt('输入新标签:');
+  if (!tag?.trim()) return;
+  const rec = currentRecord || await API.get(id);
+  const tags = [...new Set([...(rec.tags||[]), tag.trim()])];
+  await API.updateTags(id, tags);
+  if (currentId === id) { currentRecord = await API.get(id); renderDetail(); }
+  await loadRecordings();
+}
+
+// ── Upload ──
+async function handleUpload(input) {
+  const file = input.files[0];
+  if (!file) return;
+  try {
+    toast('正在上传...', 'info');
+    const result = await API.upload(file);
+    await loadRecordings();
+    await selectRecording(result.id);
+    toast('上传成功', 'success');
+  } catch(e) { toast('上传失败: ' + e.message, 'error'); }
+  input.value = '';
+}
+
+// ── Search ──
+let searchTimer = null;
+document.getElementById('searchInput').addEventListener('input', function() {
+  clearTimeout(searchTimer);
+  const q = this.value.trim();
+  if (!q) { loadRecordings(); return; }
+  searchTimer = setTimeout(async () => {
+    const data = await API.search(q);
+    document.getElementById('listCount').textContent = data.total;
+    const container = document.getElementById('recordingList');
+    if (!data.items.length) {
+      container.innerHTML = '<div class="p-8 text-center text-gray-400 text-sm">未找到匹配结果</div>';
+      return;
+    }
+    container.innerHTML = data.items.map(({recording:r,score}) => {
+      const active = r.id===currentId?'bg-blue-50 border-l-2 border-l-blue-500':'';
+      const date = new Date(r.created_at).toLocaleString('zh-CN');
+      const dotClass = r.status;
+      const proc = isProcessing(r.status) ? '<span class="spinner inline-block w-3 h-3 border-2 border-amber-400 border-t-transparent rounded-full ml-1"></span>' : '';
+      const tags = (r.tags||[]).slice(0,3).map(t => `<span class="text-xs bg-gray-100 rounded px-1.5 py-0.5 text-gray-600">${escHtml(t)}</span>`).join('');
+      return `<div class="recording-item px-4 py-3 cursor-pointer hover:bg-gray-50 transition ${active}" data-id="${r.id}" onclick="selectRecording('${r.id}')">
+        <div class="flex items-center justify-between mb-1">
+          <span class="text-sm font-medium truncate flex-1">${escHtml(r.filename)}</span>
+          <span class="status-dot ${dotClass} shrink-0 ml-1"></span>${proc}
+        </div>
+        <div class="text-xs text-gray-400 mb-1">${date} · 相关度: ${score}</div>
+        <div class="flex items-center gap-1 flex-wrap">${tags}</div>
+      </div>`;
+    }).join('');
+  }, 300);
+});
+
+document.getElementById('statusFilter').addEventListener('change', loadRecordings);
+
+loadRecordings();
+</script>
+</body>
+</html>
